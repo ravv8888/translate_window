@@ -1,0 +1,20 @@
+### Health check
+GET http://localhost:8000/health
+
+### Tłumaczenie en -> pl (pole "something" wraca bez zmian)
+POST http://localhost:8000/translate
+Content-Type: application/json
+
+{"language_from": "en", "language_to": "pl", "text": "Hello World!", "something": "to pole pozostanie nie zmienione w odpowiedzi"}
+
+### Tłumaczenie pl -> en
+POST http://localhost:8000/translate
+Content-Type: application/json
+
+{"language_from": "pl", "language_to": "en", "text": "Dzień dobry, jak się masz?", "id": 42, "meta": {"a": [1, 2, 3]}}
+
+### Błąd: brak pola "text"
+POST http://localhost:8000/translate
+Content-Type: application/json
+
+{"language_from": "en", "language_to": "pl"}
