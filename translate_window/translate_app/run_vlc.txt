@@ -1,0 +1,5 @@
+python get_view.py --always-show --save-dir klatki --lang pol+eng vlc /home/user/Videos/vid.mp4
+
+python get_view.py --always-show --lang eng --target pl vlc /home/user/Videos/vid.mp4
+
+
