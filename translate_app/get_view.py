@@ -219,14 +219,14 @@ class Overlay(QtWidgets.QWidget):
             px -= 1
         if tw > rect.width():
             rect.setWidth(tw)
-            if rect.right() > self.width():          # do not go outside the window
+            if rect.right() > self.width():   # do not go outside the window
                 rect.moveRight(max(float(self.width()), rect.width()))
         return rect, font
 
     def _apply_mask(self):
-        """Kształt okna = tylko to, co rysujemy. Reszta okna fizycznie nie istnieje
-        (XShape na X11, regiony okna na Windows), więc nic nie zasłania programu,
-        nawet gdy przezroczystość nie działa (brak kompozytora)."""
+        """The window shape consists only of what we draw. The rest of the window does not physically exist
+(using XShape on X11 or window regions on Windows), so nothing obscures the application,
+even when transparency is not working (e.g., due to the absence of a compositor)."""
         region = QtGui.QRegion()
         for it in self.items:
             if it[0] == "tr":
@@ -234,14 +234,14 @@ class Overlay(QtWidgets.QWidget):
             else:
                 _, box, lab, _ = it
                 b = box.toAlignedRect().adjusted(-2, -2, 2, 2)
-                t = 4   # grubość pasa ramki w masce
+                t = 4   # thickness of the frame border in a mask
                 region = region.united(QtCore.QRect(b.left(), b.top(), b.width(), t))
                 region = region.united(QtCore.QRect(b.left(), b.bottom() - t + 1, b.width(), t))
                 region = region.united(QtCore.QRect(b.left(), b.top(), t, b.height()))
                 region = region.united(QtCore.QRect(b.right() - t + 1, b.top(), t, b.height()))
                 region = region.united(lab.toAlignedRect())
         if region.isEmpty():
-            # pusta maska w Qt = brak maski = całe okno widoczne; dajemy 1 px w rogu
+            # An empty mask in Qt = no mask = the entire window is visible; we add 1 px in the corner
             region = QtGui.QRegion(0, 0, 1, 1)
         self.setMask(region)
 
@@ -260,8 +260,9 @@ class Overlay(QtWidgets.QWidget):
         self._rebuild()
 
     def paintEvent(self, _ev):
-        """Rysuje tłumaczenia (albo ramki OCR w trybie --display ocr).
-        Uwaga: widać tylko to, co mieści się w masce z _apply_mask()."""
+        """Draws translations (or OCR frames when in `--display ocr` mode).
+        Note: only elements that fall within the mask defined by `_apply_mask()` are visible.
+        """
         p = QtGui.QPainter(self)
         p.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Source)
         p.fillRect(self.rect(), Qt.GlobalColor.transparent)
@@ -270,7 +271,7 @@ class Overlay(QtWidgets.QWidget):
         for it in self.items:
             if it[0] == "tr":
                 _, rect, font, text, bg, fg = it
-                p.fillRect(rect, bg)                 # zakrywa oryginalny tekst
+                p.fillRect(rect, bg) #covers the original text
                 p.setFont(font)
                 p.setPen(fg)
                 p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
@@ -285,10 +286,6 @@ class Overlay(QtWidgets.QWidget):
                 p.drawText(lab, Qt.AlignmentFlag.AlignCenter, text)
         p.end()
 
-
-# --------------------------------------------------------------------------
-# Uruchamianie programu i śledzenie jego procesów
-# --------------------------------------------------------------------------
 def build_command(args):
     prog = os.path.expanduser(args.program)
     exe = os.path.abspath(prog)
@@ -311,27 +308,19 @@ def build_command(args):
 
     return [exe, *args.program_args], os.path.dirname(exe), os.path.basename(exe)
 
-
-# Zmienne, które każą popularnym bibliotekom otworzyć okno przez XWayland
-# zamiast natywnie w Waylandzie - wtedy działa XComposite i nakładka nad oknem.
 XWAYLAND_ENV = {
     "GDK_BACKEND": "x11",                      # GTK 3/4
     "QT_QPA_PLATFORM": "xcb",                  # Qt 5/6
-    "SDL_VIDEODRIVER": "x11",                  # SDL2 (gry)
+    "SDL_VIDEODRIVER": "x11",                  # SDL2 
     "SDL_VIDEO_DRIVER": "x11",                 # SDL3
     "MOZ_ENABLE_WAYLAND": "0",                 # Firefox
     "ELECTRON_OZONE_PLATFORM_HINT": "x11",     # Electron
-    "_JAVA_AWT_WM_NONREPARENTING": "1",        # Java/AWT pod niektórymi WM
+    "_JAVA_AWT_WM_NONREPARENTING": "1",        # Java/AWT 
 }
-
 
 def child_env(args, via_wine=False):
     env = dict(ORIG_ENV)
     if via_wine:
-        # Programy pod Wine to programy Windows: Wine i tak otwiera okna przez X11,
-        # a zmienne typu SDL_VIDEODRIVER=x11 trafiłyby do WINDOWSOWYCH bibliotek
-        # (SDL, Qt) gry, które takiego sterownika nie mają -> gra nie uruchamia grafiki
-        # (np. Ren'Py: 'NoneType' object has no attribute 'screenshot').
         return env
     if sys.platform.startswith("linux") and is_wayland_session() \
             and not args.native_wayland and ORIG_ENV.get("DISPLAY"):
@@ -347,13 +336,10 @@ def process_tree_pids(pid):
     except psutil.Error:
         return set()
 
-
 WINE_LOADERS = {"wine", "wine64", "wine-preloader", "wine64-preloader"}
 
-
 def pids_by_exe_name(exe_name):
-    """Procesy o tej samej nazwie pliku - przydatne pod Wine/Proton, gdzie gra
-    nie zawsze jest potomkiem uruchomionego procesu."""
+    """Processes with the same filename – useful for Wine/Proton, where a game is not always a child of the launched process."""
     target = exe_name.lower()
     skip = {OWN_PID, os.getppid()}
     out = set()
@@ -364,7 +350,7 @@ def pids_by_exe_name(exe_name):
             cmd = p.info["cmdline"] or []
             names = {(p.info["name"] or "").lower()}
             if cmd:
-                first = ntpath.basename(cmd[0]).lower()   # ntpath: obsługuje / i \
+                first = ntpath.basename(cmd[0]).lower()
                 names.add(first)
                 if first in WINE_LOADERS and len(cmd) > 1:
                     names.add(ntpath.basename(cmd[1]).lower())
@@ -442,9 +428,8 @@ def parse_args():
     return p.parse_args()
 
 
-# --------------------------------------------------------------------------
-# Główna pętla
-# --------------------------------------------------------------------------
+
+# Main loop
 def main():
     args = parse_args()
     if args.save_dir:
@@ -503,7 +488,7 @@ def main():
         now = time.monotonic()
         h = state.get_handle()
         try:
-            # (ponowne) szukanie okna - gry zmieniają okna (splash -> menu -> gra)
+            """researching for the window - games change windows (splash screen -> menu -> game)"""
             if now - t["search"] > 1.0:
                 t["search"] = now
                 for pid in list(known_pids):
@@ -534,7 +519,7 @@ def main():
                         shutdown()
                         return
 
-            # nakładka podąża za oknem
+            # the overlay follows the window
             geom = None
             if h and backend.is_valid(h) and not backend.is_minimized(h):
                 geom = backend.geometry(h)
@@ -562,7 +547,6 @@ def main():
         if latest:
             overlay.set_result(*latest)
 
-    # Ctrl+C w terminalu - timer co 50 ms daje Pythonowi szansę obsłużyć sygnał
     signal.signal(signal.SIGINT, lambda *_: QtCore.QTimer.singleShot(0, shutdown))
     timer = QtCore.QTimer()
     timer.timeout.connect(tick)
