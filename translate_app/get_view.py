@@ -1,32 +1,23 @@
 """
-get_view.py - uruchamia program, co 0.5 s pobiera obraz jego okna, rozpoznaje
-tekst (OCR), wysyła go do serwera tłumaczeń (domyślnie http://127.0.0.1:8000)
-i rysuje tłumaczenie w miejscu oryginalnego tekstu na przezroczystej nakładce.
+get_view.py - launches a program, captures an image of its window every 0.5 seconds, performs text recognition (OCR), sends the text to a translation server (default: http://127.0.0.1:8000), and renders the translation over the original text using a transparent overlay.
 
-Działa na: Windows, Linux (X11, Wayland/XWayland, Wayland przez portal), macOS.
-Sposób przechwytywania wybierany jest na podstawie sys.platform
-(patrz capture_backends.select_backend).
+Supported platforms: Windows, Linux (X11, Wayland/XWayland, Wayland via portal), and macOS.
+The capture method is selected automatically based on `sys.platform`
+(see `capture_backends.select_backend`).
 
-Użycie:
-    python get_view.py program.exe [argumenty programu...]
-    get_view.exe program.exe
-    python get_view.py --lang pol+eng ~/Gry/gra.exe        # Linux: .exe -> przez Wine
-    python get_view.py /Applications/Gra.app                 # macOS
+Usage:
+python get_view.py program.exe [program arguments...]
+get_view.exe program.exe
+python get_view.py --lang pol+eng ~/Games/game.exe      # Linux: .exe -> via Wine
+python get_view.py /Applications/Game.app               # macOS
 """
 import os
 import sys
 
-# Środowisko sprzed naszych zmian - dostaje je uruchamiany program,
-# żeby ustawienia Qt nakładki nie wpływały na niego.
 ORIG_ENV = dict(os.environ)
-
-# --- ustawienia Qt: MUSZĄ być ustawione przed importem PySide6/PyQt6 ----------------
 if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
-    # Nakładka jako okno X11 (także przez XWayland): na czystym Waylandzie
-    # aplikacja nie może sama ustawić pozycji swojego okna.
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 if sys.platform == "win32" or sys.platform.startswith("linux"):
-    # współrzędne Qt = fizyczne piksele, tak jak zwracają je WinAPI / X11
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
 
 import argparse
@@ -41,8 +32,6 @@ import threading
 import time
 
 import cv2
-# opencv-python (wersja nie-headless) ustawia przy imporcie ścieżkę do SWOICH wtyczek Qt5,
-# co psuje PySide6 ("Could not load the Qt platform plugin xcb"). Usuwamy ją.
 if "cv2" in os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH", ""):
     os.environ.pop("QT_QPA_PLATFORM_PLUGIN_PATH")
 if "cv2" in os.environ.get("QT_QPA_FONTDIR", ""):
@@ -52,7 +41,7 @@ import psutil
 try:
     from PySide6 import QtCore, QtGui, QtWidgets          # Python <= 3.13
 except ImportError:
-    from PyQt6 import QtCore, QtGui, QtWidgets            # np. Python 3.14
+    from PyQt6 import QtCore, QtGui, QtWidgets            # Python 3.14
 
 from capture_backends import OWN_PID, is_wayland_session, select_backend
 from ocr_engines import StabilityFilter, make_engine, parse_roi, read_with_roi
@@ -62,8 +51,8 @@ Qt = QtCore.Qt
 
 
 def sample_colors(img, ln, pad=3):
-    """Kolor tła wokół tekstu (mediana pikseli z obrzeża ramki) i kontrastowy kolor
-    napisu - żeby tłumaczenie zakrywało oryginał i wyglądało jak część obrazu."""
+    """Background color around the text (the median pixel value from the edge of the frame) and a contrasting color for the
+caption—so that the translation covers the original and appears as part of the image."""
     H, W = img.shape[:2]
     x0, y0 = max(0, ln.x - pad), max(0, ln.y - pad)
     x1, y1 = min(W, ln.x + ln.w + pad), min(H, ln.y + ln.h + pad)
@@ -77,14 +66,12 @@ def sample_colors(img, ln, pad=3):
     ln.fg = (0, 0, 0) if lum > 140 else (255, 255, 255)
 
 
-# --------------------------------------------------------------------------
-# Stan współdzielony między wątkiem GUI a wątkiem przechwytywania
-# --------------------------------------------------------------------------
+"""State shared between the GUI thread and the capture thread"""
 class SharedState:
     def __init__(self):
         self.lock = threading.Lock()
         self.handle = None
-        self.masks = []          # prostokąty naszych etykiet (w pikselach zrzutu)
+        self.masks = []          # label rectangles (in screenshot pixels)
         self.stop = threading.Event()
 
     def get_handle(self):
@@ -125,7 +112,6 @@ class CaptureWorker(threading.Thread):
                     if img is not None:
                         img = np.ascontiguousarray(img)
                         if b.captures_overlay:
-                            # zrzut całego ekranu zawiera naszą nakładkę - zamaluj etykiety
                             img = img.copy()
                             for (x, y, w, hh) in self.state.get_masks():
                                 cv2.rectangle(img, (x, y), (x + w, y + hh), (0, 0, 0), -1)
@@ -138,11 +124,9 @@ class CaptureWorker(threading.Thread):
                                 float(np.mean(cv2.absdiff(small, prev_small))) > 1.5:
                             prev_small = small
                             raw = read_with_roi(self.engine, img, self.roi)
-                        # obraz bez zmian -> ten sam wynik, ale przechodzi przez filtr
-                        # stabilności, żeby nieruchomy tekst też się w końcu pokazał
                         lines = self.stable(raw)
                         if self.translator is not None:
-                            self.translator.translate(lines)   # tylko nowe teksty idą do serwera
+                            self.translator.translate(lines)   # only new texts are sent to the server
                         texts = [(ln.text, ln.translation) for ln in lines]
                         if texts != prev_texts:
                             prev_texts = texts
@@ -159,16 +143,13 @@ class CaptureWorker(threading.Thread):
                 print(f"[capture] {type(e).__name__}: {e}", file=sys.stderr)
             self.state.stop.wait(max(0.0, args.interval - (time.monotonic() - t0)))
 
-
-# --------------------------------------------------------------------------
-# Przezroczysta nakładka (Qt) - działa na Windows, X11/XWayland i macOS
-# --------------------------------------------------------------------------
+""" Transparent overlay (Qt) – works on Windows, X11/Wayland, and macOS """
 class Overlay(QtWidgets.QWidget):
     def __init__(self, state, display):
         flags = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
                  | Qt.WindowType.WindowTransparentForInput | Qt.WindowType.WindowDoesNotAcceptFocus)
         if sys.platform.startswith("linux"):
-            flags |= Qt.WindowType.X11BypassWindowManagerHint   # menedżer okien jej nie przesuwa
+            flags |= Qt.WindowType.X11BypassWindowManagerHint  
         super().__init__(None, flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -179,9 +160,8 @@ class Overlay(QtWidgets.QWidget):
         self.cap_size = (1, 1)
         self.lines = []
         self.visible_flag = False
-
-        self.display = display   # "translate" albo "ocr"
-        self.items = []          # elementy do narysowania, w pikselach nakładki
+        self.display = display
+        self.items = []
         font = QtGui.QFont()
         font.setPointSize(10)
         font.setBold(True)
@@ -196,7 +176,7 @@ class Overlay(QtWidgets.QWidget):
             self._rebuild()
 
     def _rebuild(self):
-        """Wylicza, co i gdzie narysować, oraz kształt okna (maskę)."""
+        """It calculates what to draw and where, as well as the shape of the window (the mask)."""
         sx = self.width() / self.cap_size[0]
         sy = self.height() / self.cap_size[1]
         items, masks = [], []
@@ -204,7 +184,7 @@ class Overlay(QtWidgets.QWidget):
             box = QtCore.QRectF(ln.x * sx, ln.y * sy, ln.w * sx, ln.h * sy)
             if self.display == "translate":
                 if not ln.translation:
-                    continue          # brak tłumaczenia -> zostaje widoczny oryginał
+                    continue  # no translation -> original remains visible
                 rect, font = self._fit_text(box, ln.translation)
                 bg = QtGui.QColor(ln.bg[2], ln.bg[1], ln.bg[0])
                 fg = QtGui.QColor(ln.fg[2], ln.fg[1], ln.fg[0])
@@ -226,8 +206,7 @@ class Overlay(QtWidgets.QWidget):
         self.update()
 
     def _fit_text(self, box, text):
-        """Dobiera wielkość czcionki tak, żeby tłumaczenie zmieściło się w miejscu
-        oryginału. Gdy nawet mała czcionka nie wystarcza - poszerza prostokąt."""
+        """It adjusts the font size so that the translation fits into the space occupied by the original. If even a small font size is not enough, it expands the rectangle."""
         rect = box.adjusted(-3, -2, 3, 2)
         px = max(9, int(box.height() * 0.85))
         font = QtGui.QFont(self.font_)
@@ -240,7 +219,7 @@ class Overlay(QtWidgets.QWidget):
             px -= 1
         if tw > rect.width():
             rect.setWidth(tw)
-            if rect.right() > self.width():          # nie wychodź poza okno
+            if rect.right() > self.width():          # do not go outside the window
                 rect.moveRight(max(float(self.width()), rect.width()))
         return rect, font
 
