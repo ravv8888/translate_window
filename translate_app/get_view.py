@@ -133,7 +133,7 @@ class CaptureWorker(threading.Thread):
                             for ln in lines:
                                 sample_colors(img, ln)
                             self.out_q.put((img.shape[1], img.shape[0], lines))
-                            print(f"\n[{time.strftime('%H:%M:%S')}] tekst w oknie "
+                            print(f"\n[{time.strftime('%H:%M:%S')}] text in the window "
                                   f"({len(lines)} linii):")
                             for ln in lines:
                                 tr = f"  ->  {ln.translation}" if ln.translation else ""
@@ -292,13 +292,13 @@ def build_command(args):
     if not os.path.exists(exe):
         found = shutil.which(prog)
         if not found:
-            sys.exit(f"Nie znaleziono programu: {args.program}")
+            sys.exit(f"Program not found: {args.program}")
         exe = found
 
     if sys.platform != "win32" and exe.lower().endswith(".exe"):
         wine = shutil.which(args.wine)
         if not wine:
-            sys.exit(f"Program .exe wymaga Wine, a nie znaleziono '{args.wine}' (opcja --wine).")
+            sys.exit(f"The .exe program requires Wine, but it was not found. '{args.wine}' (option --wine).")
         return [wine, exe, *args.program_args], os.path.dirname(exe), os.path.basename(exe)
 
     if sys.platform == "darwin" and exe.endswith(".app") and os.path.isdir(exe):
@@ -325,7 +325,7 @@ def child_env(args, via_wine=False):
     if sys.platform.startswith("linux") and is_wayland_session() \
             and not args.native_wayland and ORIG_ENV.get("DISPLAY"):
         env.update(XWAYLAND_ENV)
-        print("Wayland: uruchamiam program przez XWayland (wyłącz: --native-wayland)")
+        print("Wayland: launching the program via XWayland (disable: --native-wayland)")
     return env
 
 
@@ -364,67 +364,67 @@ def pids_by_exe_name(exe_name):
 def parse_args():
     p = argparse.ArgumentParser(
         prog="get_view",
-        description="Uruchamia program, co pół sekundy pobiera obraz jego okna, "
-                    "odczytuje tekst (OCR) i pokazuje go na przezroczystej nakładce.")
-    p.add_argument("program", help="ścieżka do programu (.exe, na Linuksie .exe idzie przez Wine)")
-    p.add_argument("program_args", nargs=argparse.REMAINDER, help="argumenty dla programu")
-    p.add_argument("--interval", type=float, default=0.5, help="co ile sekund zrzut (0.5)")
-    p.add_argument("--lang", default="eng", help="języki, np. eng, pol, pol+eng")
+        description="It launches the program, captures an image of its window every half second, "
+"reads the text (OCR), and displays it on a transparent overlay.")
+    p.add_argument("program", help="path to the program (.exe; on Linux, .exe files are run via Wine)")
+    p.add_argument("program_args", nargs=argparse.REMAINDER, help="arguments for the program")
+    p.add_argument("--interval", type=float, default=0.5, help="how often (in seconds) should a dump occur (0.5)")
+    p.add_argument("--lang", default="eng", help="languages, e.g., eng, pol, pol+eng")
     p.add_argument("--ocr", choices=["auto", "easyocr", "tesseract"], default="auto",
-                   help="silnik OCR (auto = easyocr jeśli zainstalowany, inaczej tesseract)")
+                   help="OCR engine (auto = easyocr if installed, otherwise tesseract)")
     p.add_argument("--min-conf", type=float, default=None,
-                   help="minimalna pewność LINII w %% (domyślnie: tesseract 60, easyocr 40)")
+                   help="minimum line confidence in %% (default: tesseract 60, easyocr 40)")
     p.add_argument("--stable", type=int, default=2,
-                   help="ile kolejnych klatek tekst musi być widoczny, żeby go pokazać "
-                        "(1 = od razu, więcej = mniej fałszywych wykryć)")
-    p.add_argument("--roi", help="OCR tylko na fragmencie okna: x,y,szer,wys jako ułamki 0..1, "
-                                 "np. 0,0.7,1,0.3 = dolne 30%% (napisy)")
+                   help="for how many consecutive frames must the text be visible in order for it to be displayed "
+"(1 = immediately; a higher number results in fewer false detections)")
+    p.add_argument("--roi", help="OCR on a specific portion of the window only: x, y, width, height as fractions from 0 to 1; "
+"e.g., 0, 0.7, 1, 0.3 = the bottom 30% (captions/text)")
     p.add_argument("--psm", type=int, default=None,
-                   help="Tesseract: tryb segmentacji (3 = automatyczny, 6 = jeden blok, "
-                        "11 = rozproszone słowa)")
+                   help="Tesseract: segmentation mode (3 = automatic, 6 = single block, "
+"11 = scattered words)")
     p.add_argument("--ocr-max-side", type=int, default=1280,
-                   help="EasyOCR: zmniejsz klatkę do tylu pikseli dłuższego boku (szybkość)")
+                   help="EasyOCR: resize the frame to this number of pixels on the longer side (for speed)")
     p.add_argument("--display", choices=["translate", "ocr"], default="translate",
-                   help="translate = tłumaczenie w miejscu oryginału, "
-                        "ocr = ramki z rozpoznanym tekstem (bez serwera)")
-    p.add_argument("--server", default="http://127.0.0.1:8000", help="adres serwera tłumaczeń")
-    p.add_argument("--endpoint", default="/translate", help="ścieżka API na serwerze")
+                   help="translate = translation in place of the original, "
+                       "ocr = frames containing recognized text (without a server)")
+    p.add_argument("--server", default="http://127.0.0.1:8000", help="translation server address")
+    p.add_argument("--endpoint", default="/translate", help="API path on the server")
     p.add_argument("--server-format", choices=["argos", "simple", "libretranslate"],
                    default="argos",
-                   help="format API serwera (argos: {language_from, language_to, text})")
+                   help="server API format (argos: {language_from, language_to, text})")
     p.add_argument("--source", default=None,
-                   help="język źródłowy dla serwera, np. en (domyślnie: pierwszy z --lang)")
-    p.add_argument("--target", default="pl", help="język docelowy tłumaczenia (np. pl)")
+                   help="source language for the server, e.g., en (default: the first one from --lang)")
+    p.add_argument("--target", default="pl", help="target language of the translation (e.g., pl)")
     p.add_argument("--server-timeout", type=float, default=3.0,
-                   help="limit czasu odpowiedzi serwera w sekundach")
-    p.add_argument("--api-key", help="klucz API (np. dla LibreTranslate)")
+                   help="server response time limit in seconds")
+    p.add_argument("--api-key", help="API key (e.g., for LibreTranslate)")
     p.add_argument("--server-parallel", type=int, default=4,
-                   help="ile linii tłumaczyć naraz (format argos: osobne zapytania)")
+                   help="how many lines to translate at once (Argos format: separate requests)")
     p.add_argument("--backend", choices=["auto", "x11", "portal"], default="auto",
-                   help="Linux: sposób przechwytywania (auto = X11/XWayland, a na Waylandzie "
-                        "zapasowo portal)")
+                   help="Linux: capture method (auto = X11/Wayland, and on Wayland "
+                   "backup portal)")
     p.add_argument("--wayland-source", choices=["monitor", "window"], default="monitor",
-                   help="Wayland/portal: udostępniany ekran (nakładka działa) albo okno "
-                        "(tylko tekst w terminalu - pozycji okna nie da się poznać)")
+                   help="Wayland/portal: shared screen (overlay works) or window "
+                   "(text in terminal only – window position cannot be determined)")
     p.add_argument("--native-wayland", action="store_true",
-                   help="Wayland: NIE wymuszaj XWayland dla uruchamianego programu "
-                        "(wtedy przechwytywanie przez portal)")
+                   help="Wayland: DO NOT force XWayland for the program being launched "
+                   "(then portal capture)")
     p.add_argument("--x11-redirect", action="store_true",
-                   help="X11 bez kompozytora: wymuś przekierowanie XComposite, żeby "
-                        "zasłonięte okno dawało poprawny obraz (na XWayland NIE używać)")
+                   help="X11 without a compositor: force XComposite redirection so that an "
+                   "obscured window displays correctly (do NOT use on XWayland)")
     p.add_argument("--x11-wait", type=float, default=10.0,
-                   help="Wayland: ile sekund szukać okna XWayland, zanim użyć portalu")
+                   help="Wayland: how many seconds to wait for an XWayland window before using a portal")
     p.add_argument("--wine", default=os.environ.get("WINE", "wine"),
-                   help="Linux/macOS: polecenie Wine do uruchamiania .exe")
+                   help="Linux/macOS: Wine command for running .exe files")
     p.add_argument("--capture", choices=["auto", "printwindow", "screen"], default="auto",
-                   help="Windows: metoda przechwytywania okna")
-    p.add_argument("--title", help="regex tytułu okna (gdy program to launcher odpalający grę osobno)")
-    p.add_argument("--wait", type=float, default=60.0, help="ile sekund czekać na okno")
+                   help="Windows: window capture method")
+    p.add_argument("--title", help="window title regex (for cases where the program is a launcher that starts the game separately)")
+    p.add_argument("--wait", type=float, default=60.0, help="how many seconds to wait for the window")
     p.add_argument("--always-show", action="store_true",
-                   help="pokazuj nakładkę także, gdy okno programu nie jest aktywne")
-    p.add_argument("--kill-on-exit", action="store_true", help="zamknij program przy wyjściu")
-    p.add_argument("--save-dir", help="zapisuj każdą klatkę jako PNG do tego katalogu")
-    p.add_argument("--tesseract", help="ścieżka do programu tesseract")
+                   help="show the overlay even when the program window is not active")
+    p.add_argument("--kill-on-exit", action="store_true", help="close the program upon exit")
+    p.add_argument("--save-dir", help="save each frame as a PNG to this directory")
+    p.add_argument("--tesseract", help="path to the Tesseract program")
     return p.parse_args()
 
 
@@ -448,11 +448,11 @@ def main():
     try:
         backend = select_backend(args)
     except Exception as e:
-        sys.exit(f"Nie da się przygotować przechwytywania: {e}")
+        sys.exit(f"Unable to prepare capture: {e}")
     print(f"System: {sys.platform}, backend: {backend.name}")
 
     cmd, cwd, exe_name = build_command(args)
-    print("Uruchamiam:", " ".join(cmd))
+    print("Launching:", " ".join(cmd))
     via_wine = sys.platform != "win32" and exe_name.lower().endswith(".exe")
     proc = subprocess.Popen(cmd, cwd=cwd or None, env=child_env(args, via_wine))
 
@@ -502,7 +502,7 @@ def main():
                     h = new_h
                     state.set_handle(h)
                     seen["window"] = True
-                    print(f"Okno: {h} \"{backend.window_title(h)}\"")
+                    print(f"Window: {h} \"{backend.window_title(h)}\"")
                 elif not backend.is_valid(h):
                     h = None
                     state.set_handle(None)
@@ -510,12 +510,12 @@ def main():
                         t["lost"] = now
                     gone = (not alive) if title_re is None else (now - t["lost"] > 5.0)
                     if gone and (seen["window"] or title_re is None):
-                        print("Program zakończył działanie.")
+                        print("The program has finished running.")
                         shutdown()
                         return
                     if not seen["window"] and now - started > args.wait:
-                        print(f"Nie znaleziono okna w ciągu {args.wait:.0f} s "
-                              f"(spróbuj --title \"fragment tytułu\").")
+                        print(f"No window found within the sequence {args.wait:.0f} s "
+                              f"(try --title \"title fragment\").")
                         shutdown()
                         return
 
@@ -553,7 +553,7 @@ def main():
     timer.start(50)
 
     CaptureWorker(backend, engine, translator, state, args, results).start()
-    print("Działa. Ctrl+C w terminalu kończy.")
+    print("It works. Ctrl+C in the terminal terminates it.")
     app.exec()
     state.stop.set()
 
