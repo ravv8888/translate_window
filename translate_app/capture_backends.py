@@ -1,14 +1,14 @@
 """
-capture_backends.py - przechwytywanie obrazu okna, osobno dla każdego systemu.
+capture_backends.py – window image capture, implemented separately for each operating system.
 
-select_backend() sprawdza sys.platform i zwraca właściwy backend:
-    win32   -> WindowsBackend   (PrintWindow, zapasowo zrzut ekranu przez mss)
-    linux   -> LinuxBackend     (X11/XWayland: XComposite;
-                                 czysty Wayland: portal ScreenCast + PipeWire)
-    darwin  -> MacBackend       (Quartz CGWindowListCreateImage)
+select_backend() checks sys.platform and returns the appropriate backend:
+win32   -> WindowsBackend   (uses PrintWindow, with a fallback to screen capture via mss)
+linux   -> LinuxBackend     (X11/XWayland: uses XComposite;
+pure Wayland: uses ScreenCast portal + PipeWire)
+darwin  -> MacBackend       (uses Quartz CGWindowListCreateImage)
 
-Każdy backend ma ten sam interfejs (BaseBackend), więc reszta programu
-(OCR, nakładka) nie musi wiedzieć, na jakim systemie działa.
+Every backend shares the same interface (BaseBackend), so the rest of the program
+(OCR, overlay) does not need to be aware of the underlying operating system.
 """
 import ctypes
 import os
@@ -24,13 +24,13 @@ OWN_PID = os.getpid()
 
 
 def select_backend(args):
-    if sys.platform == "win32":          # również 64-bitowy Windows zgłasza się jako "win32"
+    if sys.platform == "win32":        # 64-bit Windows also identifies itself as "win32"
         return WindowsBackend(args)
     elif sys.platform.startswith("linux"):
         return LinuxBackend(args)
     elif sys.platform == "darwin":
         return MacBackend(args)
-    raise RuntimeError(f"Nieobsługiwany system: {sys.platform}")
+    raise RuntimeError(f"Unsupported system:{sys.platform}")
 
 
 def is_wayland_session():
@@ -47,9 +47,9 @@ def _bgra_rows_to_bgr(data, w, h):
 
 
 class BaseBackend:
-    """Wspólny interfejs. 'handle' to identyfikator okna, zależny od backendu."""
+    """Common interface. 'handle' is a window identifier, which depends on the backend."""
     name = "base"
-    captures_overlay = False  # True = na zrzutach widać naszą nakładkę (trzeba ją maskować)
+    captures_overlay = False  # True = our overlay is visible in the screenshot (it needs to be masked out)
 
     def find_window(self, pids, title_re):
         return None
@@ -64,24 +64,22 @@ class BaseBackend:
         return False
 
     def geometry(self, handle):
-        """(x, y, w, h) obszaru okna we współrzędnych nakładki albo None."""
+        """(x, y, w, h) of the window area in overlay coordinates, or None."""
         return None
 
     def grab(self, handle):
-        """Obraz okna jako BGR (numpy) albo None."""
+        """Window image as BGR (numpy) or None."""
         return None
 
     def is_foreground(self, handle, pids):
-        """True/False, albo None gdy nie da się tego sprawdzić."""
+        """True/False, or None if it cannot be verified."""
         return None
 
     def prepare_overlay(self, win_id):
         pass
 
+""" WINDOWS """
 
-# ==========================================================================
-# WINDOWS
-# ==========================================================================
 class WindowsBackend(BaseBackend):
     name = "windows"
 
@@ -103,7 +101,7 @@ class WindowsBackend(BaseBackend):
         self._local = threading.local()
 
     PW_CLIENTONLY = 0x1
-    PW_RENDERFULLCONTENT = 0x2        # Win 8.1+: działa też z DirectX/Chromium
+    PW_RENDERFULLCONTENT = 0x2        # Win 8.1+: work via DirectX/Chromium
     WDA_EXCLUDEFROMCAPTURE = 0x11     # Win 10 2004+
 
     def find_window(self, pids, title_re):
@@ -178,7 +176,7 @@ class WindowsBackend(BaseBackend):
         img = None
         if self.method in ("auto", "printwindow"):
             img = self._printwindow(h, w, hh)
-            if img is not None and img.max() < 8:   # czarny obraz (pełny ekran / Vulkan)
+            if img is not None and img.max() < 8:   # black screen (full screen / Vulkan)
                 img = None
         if img is None and self.method in ("auto", "screen"):
             import mss
@@ -203,25 +201,22 @@ class WindowsBackend(BaseBackend):
         ex = wg.GetWindowLong(win_id, wc.GWL_EXSTYLE)
         ex |= wc.WS_EX_LAYERED | wc.WS_EX_TRANSPARENT | wc.WS_EX_TOOLWINDOW | wc.WS_EX_NOACTIVATE
         wg.SetWindowLong(win_id, wc.GWL_EXSTYLE, ex)
-        # nakładka niewidoczna dla zrzutów ekranu -> OCR nie czyta własnych napisów
+        # overlay invisible to screenshots -> OCR does not read its own text/labels
         self.user32.SetWindowDisplayAffinity(win_id, self.WDA_EXCLUDEFROMCAPTURE)
 
+""" LINUX - X11 and XWayland """
 
-# ==========================================================================
-# LINUX - X11 (działa też na Waylandzie dla okien XWayland, np. gier pod Wine/Proton)
-# ==========================================================================
 class X11Backend(BaseBackend):
     name = "x11"
-
     def __init__(self, args):
         from Xlib import X, Xatom, display, error
         self.X, self.Xatom, self.xdisplay, self.xerror = X, Xatom, display, error
         self._local = threading.local()
         self.force_redirect = getattr(args, "x11_redirect", False)
-        d = self._dpy()  # sprawdza od razu, czy da się połączyć z serwerem X
+        d = self._dpy() # checks immediately whether it is possible to connect to the X server
         self.has_composite = d.has_extension("Composite")
 
-    # osobne połączenie z X dla każdego wątku (python-xlib nie jest wątkowo bezpieczny)
+    # separate connection to X for each thread (python-xlib is not thread-safe)
     def _dpy(self):
         d = getattr(self._local, "d", None)
         if d is None:
@@ -236,7 +231,7 @@ class X11Backend(BaseBackend):
         return d
 
     def _atom(self, name):
-        d = self._dpy()  # tworzy też self._local.atoms dla tego wątku
+        d = self._dpy()  # it also creates self._local.atoms for this thread
         atoms = self._local.atoms
         if name not in atoms:
             atoms[name] = d.intern_atom(name)
@@ -264,7 +259,7 @@ class X11Backend(BaseBackend):
         v = self._prop(self._root(), "_NET_CLIENT_LIST")
         if v is not None and len(v):
             return [int(x) for x in v]
-        # bez menedżera okien zgodnego z EWMH: dzieci roota (i ich dzieci)
+        # without an EWMH-compliant window manager: children of the root window (and their children)
         out = []
         for c in self._root().query_tree().children:
             out.append(c.id)
@@ -338,9 +333,11 @@ class X11Backend(BaseBackend):
             return None
         raw = None
         if self.has_composite and self.force_redirect:
-            # Wymuszone przekierowanie XComposite - tylko dla X11 BEZ kompozytora.
-            # Na XWayland / z kompozytorem psuje wyświetlanie (np. biały ekran w VLC),
-            # a nie jest potrzebne: okna i tak mają własne bufory.
+            """ 
+            Forced XComposite redirection – for X11 WITHOUT a compositor only. 
+            On XWayland / when a compositor is present, it breaks the display (e.g., a white screen in VLC),
+            and it is unnecessary: ​​windows already have their own buffers.
+            """
             try:
                 if wid not in self._local.redirected:
                     w.composite_redirect_window(1)   # 1 = CompositeRedirectAutomatic
@@ -372,10 +369,7 @@ class X11Backend(BaseBackend):
         except self.xerror.XError:
             return False
 
-
-# ==========================================================================
-# LINUX - czysty Wayland: xdg-desktop-portal ScreenCast + PipeWire (GStreamer)
-# ==========================================================================
+# LINUX - pure Wayland: xdg-desktop-portal ScreenCast + PipeWire (GStreamer)
 class PortalScreenCast:
     BUS = "org.freedesktop.portal.Desktop"
     PATH = "/org/freedesktop/portal/desktop"
@@ -402,7 +396,7 @@ class PortalScreenCast:
         self.state = "starting"
         threading.Thread(target=self._run, daemon=True).start()
 
-    # -- D-Bus: wywołanie metody portalu i czekanie na sygnał Response --------
+    # D-Bus: invoking a portal method and waiting for a Response signal --------
     def _request(self, ctx, bus, method, sig, args, options):
         Gio, GLib = self.Gio, self.GLib
         token = f"getview{random.randint(0, 1 << 30)}"
@@ -427,7 +421,7 @@ class PortalScreenCast:
             bus.signal_unsubscribe(sid)
         code, results = box["r"]
         if code != 0:
-            raise RuntimeError(f"{method}: anulowano wybór albo błąd portalu (kod {code})")
+            raise RuntimeError(f"{method}: selection canceled or portal error (code {code})")
         return results
 
     def _portal_version(self, bus):
@@ -455,7 +449,7 @@ class PortalScreenCast:
 
             opts = {"types": GLib.Variant("u", self.SOURCE_TYPES[self.source]),
                     "multiple": GLib.Variant("b", False)}
-            if version >= 4:   # zapamiętanie wyboru -> okno dialogowe tylko za pierwszym razem
+            if version >= 4:   # remembering the selection -> dialog box appears only the first time
                 opts["persist_mode"] = GLib.Variant("u", 2)
                 token = self._load_token()
                 if token:
@@ -467,7 +461,7 @@ class PortalScreenCast:
                 self._save_token(res["restore_token"])
             streams = res.get("streams") or []
             if not streams:
-                raise RuntimeError("portal nie zwrócił żadnego strumienia")
+                raise RuntimeError("the portal did not return any stream")
             node_id, props = streams[0]
             self.pos = tuple(props["position"]) if "position" in props else None
             self.size = tuple(props["size"]) if "size" in props else None
@@ -515,7 +509,7 @@ class PortalScreenCast:
             self._ended = True
             if msg.type == Gst.MessageType.ERROR:
                 err, _ = msg.parse_error()
-                print(f"[portal] strumień przerwany: {err.message}", file=sys.stderr)
+                print(f"[portal] stream interrupted:{err.message}", file=sys.stderr)
             self.pipeline.set_state(Gst.State.NULL)
         return not self._ended
 
@@ -523,7 +517,7 @@ class PortalScreenCast:
         Gst = self.Gst
         sample = self.sink.emit("try-pull-sample", 50 * Gst.MSECOND)
         if sample is None:
-            return self._last   # PipeWire wysyła klatki tylko gdy obraz się zmienia
+            return self._last  # PipeWire sends frames only when the image changes
         s = sample.get_caps().get_structure(0)
         w, h = s.get_value("width"), s.get_value("height")
         buf = sample.get_buffer()
@@ -538,14 +532,14 @@ class PortalScreenCast:
 
     def geometry(self):
         if self.source != "monitor" or self.size is None:
-            return None   # pozycji okna na Waylandzie nie da się poznać
+            return None  # it is not possible to determine the position of a window on Wayland
         x, y = self.pos if self.pos else (0, 0)
         return int(x), int(y), int(self.size[0]), int(self.size[1])
 
 
 class LinuxBackend(BaseBackend):
-    """X11/XWayland gdy się da, w przeciwnym razie (Wayland) portal ScreenCast.
-    Uchwyt okna to krotka: ("x11", id_okna) albo ("portal", 0)."""
+    """X11/XWayland whenever possible; otherwise (Wayland), the ScreenCast portal.
+    The window handle is a tuple: ("x11", window_id) or ("portal", 0)."""
     name = "linux"
 
     def __init__(self, args):
@@ -556,19 +550,19 @@ class LinuxBackend(BaseBackend):
             try:
                 self.x11 = X11Backend(args)
             except Exception as e:
-                print(f"[x11] niedostępne: {e}", file=sys.stderr)
+                print(f"[x11] unavailable: {e}", file=sys.stderr)
         if mode == "x11" and self.x11 is None:
-            raise RuntimeError("Wymuszono --backend x11, ale nie ma połączenia z serwerem X "
-                               "(zmienna DISPLAY / python-xlib).")
+            raise RuntimeError("--backend x11 was forced, but there is no connection to the X server "
+                                "(DISPLAY variable / python-xlib).")
         self.allow_portal = mode == "portal" or (mode == "auto" and self.wayland)
         if self.x11 is None and not self.allow_portal:
-            raise RuntimeError("Brak serwera X (DISPLAY) i brak sesji Wayland - "
-                               "nie ma czego przechwytywać.")
+            raise RuntimeError("No X server (DISPLAY) and no Wayland session – "
+                                "nothing to capture.")
         self.portal = None
         self.args = args
         self._search_started = None
-        print(f"[linux] sesja: {'Wayland' if self.wayland else 'X11'}, "
-              f"X11: {'tak' if self.x11 else 'nie'}, portal: {'tak' if self.allow_portal else 'nie'}")
+        print(f"[linux] session: {'Wayland' if self.wayland else 'X11'}, "
+              f"X11: {'ok' if self.x11 else 'no'}, portal: {'ok' if self.allow_portal else 'no'}")
 
     @property
     def captures_overlay(self):
@@ -588,9 +582,9 @@ class LinuxBackend(BaseBackend):
             if self._search_started is None:
                 self._search_started = now
             if self.x11 is None or now - self._search_started > self.args.x11_wait:
-                print("Nie znaleziono okna X11/XWayland - przechodzę na portal ScreenCast.\n"
-                      f"Wybierz {'ekran' if self.args.wayland_source == 'monitor' else 'okno'} "
-                      "w oknie dialogowym systemu.")
+                print("No X11/XWayland window found – switching to the ScreenCast portal.\n"
+                        f"Select {'screen' if self.args.wayland_source == 'monitor' else 'window'} "
+                      "in the system dialog box.")
                 token_file = os.path.join(os.path.expanduser("~"), ".config", "get_view",
                                           f"portal_{self.args.wayland_source}.token")
                 self.portal = PortalScreenCast(self.args.wayland_source, token_file)
@@ -678,7 +672,7 @@ class MacBackend(BaseBackend):
         info = self._info(wid)
         if info is None:
             return None
-        b = info[self.Q.kCGWindowBounds]   # w punktach - tak samo jak współrzędne Qt
+        b = info[self.Q.kCGWindowBounds]   # in points – the same as Qt coordinates
         return int(b["X"]), int(b["Y"]), int(b["Width"]), int(b["Height"])
 
     def grab(self, wid):
