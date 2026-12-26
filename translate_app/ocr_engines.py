@@ -1,17 +1,18 @@
 """
-ocr_engines.py - rozpoznawanie tekstu na klatkach z okna.
+ocr_engines.py - text recognition from window frames.
 
-Silniki:
-    easyocr    - sieć neuronowa (detekcja CRAFT + rozpoznawanie CRNN). Dużo lepsza
-                 na tekście w grach/filmach (napisy, tekst na zdjęciach, kolorowe tła).
-                 Wolniejsza na CPU, wymaga PyTorch.
-    tesseract  - klasyczny OCR do dokumentów. Szybki i lekki, ale na klatkach wideo
-                 często widzi "tekst" w teksturach i gubi słowa.
+Engines:
+easyocr    - neural network (CRAFT detection + CRNN recognition). Much better
+for text in games/videos (subtitles, text in images, colorful backgrounds). 
+Slower on CPU; requires PyTorch. 
+tesseract  - classic OCR for documents. Fast and lightweight, but when used on
+video frames, it often mistakes textures for "text" and misses actual words.
 
-Dodatkowo:
-    StabilityFilter - pokazuje linię dopiero, gdy pojawi się w N kolejnych klatkach
-                      w tym samym miejscu (usuwa migające fałszywe wykrycia).
-    roi             - OCR tylko na fragmencie okna (np. dolne 30% = napisy).
+Additional features:
+StabilityFilter - displays a line only after it appears in the same position
+across N consecutive frames (eliminates flickering false detections). 
+roi             - performs OCR only on a specific portion of the window
+(e.g., the bottom 30% = subtitles).
 """
 import difflib
 import os
@@ -30,12 +31,12 @@ class TextLine:
     h: int
     text: str
     conf: float
-    translation: object = None        # tekst z serwera (None = brak)
-    bg: tuple = (0, 0, 0)             # kolor tła pod tekstem (BGR), do zakrycia oryginału
-    fg: tuple = (255, 255, 255)       # kontrastowy kolor tłumaczenia (BGR)
+    translation: object = None        # text from server (None = none)
+    bg: tuple = (0, 0, 0)             # background color behind the text (BGR), to cover the original
+    fg: tuple = (255, 255, 255)       # contrasting color for translation (BGR)
 
 
-# kody języków: Tesseract (pol, eng) -> EasyOCR (pl, en)
+# language codes: Tesseract (pol, eng) -> EasyOCR (pl, en)
 TESS_TO_EASY = {"pol": "pl", "eng": "en", "deu": "de", "fra": "fr", "spa": "es", "ita": "it",
                 "por": "pt", "nld": "nl", "ces": "cs", "slk": "sk", "ukr": "uk", "rus": "ru",
                 "jpn": "ja", "kor": "ko", "chi_sim": "ch_sim", "chi_tra": "ch_tra",
@@ -43,7 +44,7 @@ TESS_TO_EASY = {"pol": "pl", "eng": "en", "deu": "de", "fra": "fr", "spa": "es",
 
 
 def plausible_word(txt, conf, h):
-    """Odsiewa typowy szum: same symbole, pojedyncze znaki, mikroskopijne wykrycia."""
+    """It filters out typical noise: mere symbols, isolated characters, and microscopic detections."""
     alnum = sum(ch.isalnum() for ch in txt)
     if alnum == 0 or alnum / len(txt) < 0.5:
         return False
@@ -55,8 +56,8 @@ def plausible_word(txt, conf, h):
 
 
 def group_words(words, min_line_conf):
-    """Skleja słowa w linie (podobna wysokość + mała przerwa). Pewność oceniana dla
-    CAŁEJ linii - dzięki temu jedno słabiej rozpoznane słowo nie wypada ze zdania."""
+    """It joins words into lines (based on similar height and small spacing). 
+    The confidence score is calculated for the ENTIRE line—this ensures that a single poorly recognized word does not get dropped from the sentence."""
     words = sorted(words, key=lambda wd: wd.x)
     groups = []
     for wd in words:
@@ -75,7 +76,7 @@ def group_words(words, min_line_conf):
     for g in groups:
         if sum(ch.isalnum() for w in g for ch in w.text) < 2:
             continue
-        # średnia ważona długością słów
+        # length-weighted average of words
         n = sum(len(w.text) for w in g)
         conf = sum(w.conf * len(w.text) for w in g) / n
         if conf < min_line_conf:
@@ -86,10 +87,8 @@ def group_words(words, min_line_conf):
     lines.sort(key=lambda ln: (ln.y, ln.x))
     return lines
 
+""" ---------------------------------- Tesseract --------------------------------------------"""
 
-# --------------------------------------------------------------------------
-# Tesseract
-# --------------------------------------------------------------------------
 class TesseractEngine:
     name = "tesseract"
     default_min_conf = 60.0
@@ -101,12 +100,12 @@ class TesseractEngine:
         try:
             ver = pytesseract.get_tesseract_version()
         except pytesseract.TesseractNotFoundError:
-            raise RuntimeError("nie znaleziono programu tesseract "
+            raise RuntimeError("Tesseract program not found "
                                "(Ubuntu: sudo apt install tesseract-ocr tesseract-ocr-pol)")
         self.lang = args.lang
         self.psm = args.psm if args.psm is not None else 3
         self.min_conf = args.min_conf if args.min_conf is not None else self.default_min_conf
-        print(f"OCR: Tesseract {ver}, języki {self.lang}, psm {self.psm}")
+        print(f"OCR: Tesseract {ver}, languages {self.lang}, psm {self.psm}")
 
     def _configure_path(self, path):
         if path:
@@ -124,7 +123,7 @@ class TesseractEngine:
 
     def read(self, img):
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        scale = 2.0 if gray.shape[0] < 1200 else 1.0      # Tesseract lubi litery ~20-30 px
+        scale = 2.0 if gray.shape[0] < 1200 else 1.0  # Tesseract prefers letters that are ~20–30 px in size.
         if scale != 1.0:
             gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
         gray = cv2.bilateralFilter(gray, 5, 50, 50)
@@ -137,7 +136,7 @@ class TesseractEngine:
                 conf = float(data["conf"][i])
             except (TypeError, ValueError):
                 conf = -1.0
-            # słowa przyjmujemy luźno, próg pewności jest dla całej linii
+            # we take the words loosely; the threshold of certainty applies to the entire line
             if not txt or conf < 30 or not plausible_word(txt, conf, data["height"][i] / scale):
                 continue
             words.append(TextLine(int(data["left"][i] / scale), int(data["top"][i] / scale),
@@ -145,13 +144,11 @@ class TesseractEngine:
                                   txt, conf))
         return group_words(words, self.min_conf)
 
+""" ------------------------------------- EasyOCR ------------------------------------ """
 
-# --------------------------------------------------------------------------
-# EasyOCR
-# --------------------------------------------------------------------------
 class EasyOcrEngine:
     name = "easyocr"
-    default_min_conf = 40.0      # EasyOCR liczy pewność inaczej niż Tesseract
+    default_min_conf = 40.0       #    EasyOCR calculates confidence differently than Tesseract
 
     def __init__(self, args):
         import easyocr
@@ -164,15 +161,15 @@ class EasyOcrEngine:
             gpu = torch.cuda.is_available()
         except Exception:
             gpu = False
-        print(f"OCR: EasyOCR, języki {langs}, {'GPU' if gpu else 'CPU'} "
-              f"(pierwsze uruchomienie pobiera modele ~100 MB)")
+        print(f"OCR: EasyOCR, languages {langs}, {'GPU' if gpu else 'CPU'} "
+              f"(the first launch downloads models (~100 MB))")
         self.reader = easyocr.Reader(langs, gpu=gpu, verbose=False)
         self.min_conf = args.min_conf if args.min_conf is not None else self.default_min_conf
         self.max_side = args.ocr_max_side
 
     def read(self, img):
         h, w = img.shape[:2]
-        scale = min(1.0, self.max_side / max(w, h))       # mniejszy obraz = szybciej na CPU
+        scale = min(1.0, self.max_side / max(w, h))       # smaller image = faster on CPU
         small = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) \
             if scale < 1.0 else img
         results = self.reader.readtext(small, detail=1, paragraph=False,
@@ -190,29 +187,27 @@ class EasyOcrEngine:
             words.append(TextLine(int(x0), int(y0), int(x1 - x0), int(y1 - y0), text, conf))
         return group_words(words, self.min_conf)
 
+""" -------------------------------- Engine selection, ROI, stability filter ------------------------------------ """
 
-# --------------------------------------------------------------------------
-# Wybór silnika, ROI, filtr stabilności
-# --------------------------------------------------------------------------
 def make_engine(args):
     if args.ocr in ("auto", "easyocr"):
         try:
             return EasyOcrEngine(args)
         except ImportError:
             if args.ocr == "easyocr":
-                raise RuntimeError("brak pakietu easyocr (pip install easyocr)")
-            print("OCR: easyocr nie jest zainstalowany - używam Tesseract "
-                  "(lepsze wyniki: pip install easyocr)", file=sys.stderr)
+                raise RuntimeError("no easyocr package (pip install easyocr)")
+            print("OCR: easyocrit is not installed - I am using Tesseract "
+                  "(better results: pip install easyocr)", file=sys.stderr)
     return TesseractEngine(args)
 
 
 def parse_roi(text):
-    """'0,0.7,1,0.3' -> (x, y, w, h) jako ułamki szerokości/wysokości okna."""
+    """'0,0.7,1,0.3' -> (x, y, w, h) as fractions of the window's width/height."""
     if not text:
         return None
     parts = [float(v) for v in text.split(",")]
     if len(parts) != 4 or not all(0.0 <= v <= 1.0 for v in parts):
-        raise ValueError("--roi wymaga 4 liczb 0..1: x,y,szerokość,wysokość")
+        raise ValueError("--roi requires 4 numbers from 0 to 1: x, y, width, height")
     return tuple(parts)
 
 
@@ -243,8 +238,7 @@ def _similar(a, b):
 
 
 class StabilityFilter:
-    """Linia przechodzi, jeśli w podobnym miejscu i z podobną treścią była też
-    w poprzednich (n-1) wynikach. Prawdziwy tekst trwa, szum miga."""
+    """A line persists if it also appeared in a similar position and with similar content within the previous (n-1) results. The true text endures; the noise flickers."""
 
     def __init__(self, n):
         self.n = max(1, n)
