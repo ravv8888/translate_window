@@ -1,21 +1,23 @@
-"""Prosty serwer tłumaczenia maszynowego: Litestar + Granian (ASGI) + Argos Translate.
+"""
+A simple machine translation server: Litestar + Granian (ASGI) + Argos Translate.
 
-Uruchomienie:
-    .venv/bin/granian --interface asgi --host 0.0.0.0 --port 8000 app:app
+Execution:
+.venv/bin/granian --interface asgi --host 0.0.0.0 --port 8000 app:app
 
-Równoległość:
-    Każde tłumaczenie wykonuje się w osobnym wątku z dedykowanej puli
-    (TRANSLATE_WORKERS, domyślnie liczba rdzeni / 2). CTranslate2 dostaje tyle
-    samo "inter_threads", więc jeden załadowany model obsługuje tyle tłumaczeń
-    naraz, ile jest wątków (bez tego wszystkie stałyby w jednej kolejce).
+Concurrency:
+Each translation is performed in a separate thread from a dedicated pool
+(TRANSLATE_WORKERS, defaulting to the number of CPU cores / 2). CTranslate2 is
+configured with the same number of "inter_threads," allowing a single loaded
+model to handle as many simultaneous translations as there are threads
+(otherwise, all requests would be forced into a single queue).
 
-Izolacja klientów:
-    - każde zapytanie ma własny słownik `data` i własny Future z puli,
-      wynik wraca tylko do tego zapytania, które go zleciło;
-    - omijamy współdzielony CachedTranslation z Argosa (globalny, niechroniony
-      stan modyfikowany przy każdym tłumaczeniu) i wołamy bezpośrednio modele;
-    - modele i sentencizery ładujemy raz przy starcie, a nie leniwie
-      w wyścigu między wątkami.
+Client isolation:
+- Each request maintains its own `data` dictionary and a unique Future from the pool,
+ensuring the result is returned exclusively to the requesting client;
+- We bypass Argos's shared `CachedTranslation` (a global, unprotected state
+modified during every translation) and invoke the models directly;
+- Models and sentence segmenters are loaded once at startup, rather than
+lazily—which would otherwise risk race conditions between threads.
 """
 import asyncio
 import logging
@@ -23,8 +25,8 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-# Ustawienia CTranslate2 muszą trafić do środowiska PRZED importem argostranslate,
-# bo settings.py czyta je w momencie importu.
+# CTranslate2 settings must be entered into the environment BEFORE argostranslate is imported,
+# because settings.py reads them at the time of import.
 _CPU = os.cpu_count() or 1
 WORKERS = int(os.getenv("TRANSLATE_WORKERS", max(1, _CPU // 2)))
 os.environ.setdefault("ARGOS_INTER_THREADS", str(WORKERS))
@@ -45,10 +47,8 @@ def _error(status: int, message: str) -> Response[dict[str, str]]:
 
 
 def _uncached(t: at.ITranslation) -> at.ITranslation:
-    """Zwraca tłumaczenie bez współdzielonej warstwy CachedTranslation.
-
-    Dla pivotu (X->en->Y) budujemy nowy, lokalny dla zapytania
-    CompositeTranslation z "gołych" modeli.
+    """Returns a translation without a shared Cache Translation layer. For a pivot (X->en->Y),
+    we construct a new CompositeTranslation—local to the specific query—from the "raw" underlying models.
     """
     if isinstance(t, at.CachedTranslation):
         return _uncached(t.underlying)
@@ -67,8 +67,8 @@ def _get_translation(lang_from: str, lang_to: str) -> at.ITranslation | None:
 
 
 def _translate(text: str, lang_from: str, lang_to: str) -> str:
-    # Wykonywane w wątku z puli. Argos sam robi pivot przez "en",
-    # jeśli nie ma bezpośredniej pary.
+    # Executed in a thread from a pool. Argos performs the pivot itself via "en",
+    # if there is no direct match.
     translation = _get_translation(lang_from, lang_to)
     if translation is None:
         raise LookupError(f"{lang_from}->{lang_to}")
@@ -80,51 +80,51 @@ def _installed_codes() -> set[str]:
 
 
 def _warmup() -> None:
-    """Ładuje wszystkie modele i sentencizery raz, w jednym wątku."""
+    """It loads all models and sentencizers once, in a single thread."""
     for lang in at.get_installed_languages():
         for t in lang.translations_from:
             base = _uncached(t)
             if isinstance(base, at.PackageTranslation):
                 base.translate("Warmup.")
-    log.info("Modele załadowane, wątków tłumaczących: %d", WORKERS)
+    log.info("Models loaded, translation threads: %d", WORKERS)
 
 
 @post("/translate", status_code=200)
 async def translate(request: Request) -> Response[dict[str, Any]]:
-    # Body czytamy ręcznie, żeby zwracać własne komunikaty błędów
-    # (zamiast domyślnej walidacji Litestara).
+    # We read the body manually in order to return our own error messages.
+    # (instead of Litestar’s default validation).
     try:
         data = await request.json()
     except Exception:
-        return _error(400, "Niepoprawny JSON")
+        return _error(400, "Invalid JSON")
     if not isinstance(data, dict):
-        return _error(400, "Niepoprawny JSON")
+        return _error(400, "Invalid JSON")
 
     missing = [f for f in REQUIRED_FIELDS if not isinstance(data.get(f), str)]
     if missing:
-        return _error(400, f"Brak lub niepoprawny typ pól: {', '.join(missing)}")
+        return _error(400, f"Missing or incorrect field type: {', '.join(missing)}")
 
     lang_from, lang_to = data["language_from"], data["language_to"]
     codes = _installed_codes()
     if lang_from not in codes or lang_to not in codes:
         return _error(
             422,
-            f"Brak zainstalowanego modelu {lang_from}->{lang_to}. "
-            f"Uruchom: .venv/bin/python install_models.py {lang_from} {lang_to}",
+            f"No model installed {lang_from}->{lang_to}. "
+            f"Launch: .venv/bin/python install_models.py {lang_from} {lang_to}",
         )
 
     if lang_from != lang_to and data["text"]:
-        # Każde tłumaczenie to osobne zadanie w puli wątków; await czeka
-        # wyłącznie na Future tego zapytania, więc wyniki się nie mieszają.
+        # Each translation is a separate task in the thread pool; `await` waits.
+        # exclusively to the Future of this query, so the results do not get mixed up.
         loop = asyncio.get_running_loop()
         try:
             data["text"] = await loop.run_in_executor(
                 _executor, _translate, data["text"], lang_from, lang_to
             )
         except LookupError:
-            return _error(422, f"Brak ścieżki tłumaczenia {lang_from}->{lang_to}")
+            return _error(422, f"No translation path available {lang_from}->{lang_to}")
 
-    # Wszystkie pozostałe pola wracają bez zmian.
+    # All other fields remain unchanged.
     return Response(data)
 
 
