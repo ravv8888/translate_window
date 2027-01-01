@@ -1,8 +1,9 @@
-"""Pobiera i instaluje modele Argos Translate.
+"""
+Downloads and installs Argos Translate models.
 
-Użycie:
-    .venv/bin/python install_models.py en pl          # en->pl i pl->en
-    .venv/bin/python install_models.py en pl de       # wszystkie pary pomiędzy podanymi językami (przez en)
+Usage:
+.venv/bin/python install_models.py en pl          # en->pl and pl->en
+.venv/bin/python install_models.py en pl de       # all pairs between the specified languages ​​(via en)
 """
 import sys
 from itertools import permutations
@@ -19,17 +20,17 @@ def main(langs: list[str]) -> None:
     for a, b in permutations(set(langs), 2):
         if any(p.from_code == a and p.to_code == b for p in available):
             wanted.add((a, b))
-        else:  # brak bezpośredniej pary -> pivot przez angielski
+        else:  # no direct equivalent -> pivot via English
             wanted.update({(a, "en"), ("en", b)} - {(a, a), (b, b)})
 
     for a, b in sorted(wanted - installed):
         pkg = next((p for p in available if p.from_code == a and p.to_code == b), None)
         if pkg is None:
-            print(f"!! Brak pakietu {a}->{b}")
+            print(f"!! No package {a}->{b}")
             continue
-        print(f"Instaluję {a}->{b} ...")
+        print(f"Installing {a}->{b} ...")
         argostranslate.package.install_from_path(pkg.download())
-    print("Gotowe.")
+    print("Ready.")
 
 
 if __name__ == "__main__":
